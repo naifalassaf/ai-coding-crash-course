@@ -10,7 +10,7 @@ import { requireInstructorOrAdmin } from "~/lib/access.server";
 import {
   getRevenueOverTime,
   getRevenueSummary,
-  hasPublishedCourse,
+  hasAnalytics,
 } from "~/services/analyticsService";
 import { getUsersByRole } from "~/services/userService";
 import { UserRole } from "~/db/schema";
@@ -92,7 +92,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     isAdmin,
     instructors,
     instructorId,
-    hasPublishedCourse: hasPublishedCourse(instructorId),
+    hasAnalytics: hasAnalytics(instructorId),
     summary: getRevenueSummary(instructorId, range),
     revenue: getRevenueOverTime(instructorId, range),
   };
@@ -187,14 +187,14 @@ export default function InstructorAnalytics({
         <TabsContent value="overview">
           {isLoading ? (
             <OverviewSkeleton />
-          ) : loaderData.hasPublishedCourse ? (
+          ) : loaderData.hasAnalytics ? (
             <Overview {...loaderData} />
           ) : (
             <NoPublishedCourses isAdmin={isAdmin} />
           )}
         </TabsContent>
         <TabsContent value="course">
-          {loaderData.hasPublishedCourse ? (
+          {loaderData.hasAnalytics ? (
             <EmptyPanel
               title="Course detail is coming soon"
               message="Student progress, lesson drop-off and quiz results for a single course will appear here."

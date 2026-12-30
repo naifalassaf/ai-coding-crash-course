@@ -14,7 +14,7 @@ vi.mock("~/db", () => ({
 import {
   getRevenueOverTime,
   getRevenueSummary,
-  hasPublishedCourse,
+  hasAnalytics,
 } from "./analyticsService";
 
 const NOW = "2026-06-15T12:00:00.000Z";
@@ -228,16 +228,32 @@ describe("analyticsService", () => {
     );
   });
 
-  describe("hasPublishedCourse", () => {
-    it("is true only for instructors with a published course", () => {
+  describe("hasAnalytics", () => {
+    it("is true for an instructor with a published course", () => {
+      expect(hasAnalytics(base.instructor.id)).toBe(true);
+      expect(hasAnalytics(null)).toBe(true);
+    });
+
+    it("is false with neither a published course nor any sales", () => {
       const drafting = addInstructor("Drafting");
       addCourse(drafting.id, "draft", schema.CourseStatus.Draft);
       const empty = addInstructor("Empty");
+      addPurchase(base.course.id, 100); // someone else's sale
 
-      expect(hasPublishedCourse(base.instructor.id)).toBe(true);
-      expect(hasPublishedCourse(drafting.id)).toBe(false);
-      expect(hasPublishedCourse(empty.id)).toBe(false);
-      expect(hasPublishedCourse(null)).toBe(true);
+      expect(hasAnalytics(drafting.id)).toBe(false);
+      expect(hasAnalytics(empty.id)).toBe(false);
+    });
+
+    it("stays true once every course that sold is archived", () => {
+      const retired = addInstructor("Retired");
+      const archived = addCourse(
+        retired.id,
+        "archived",
+        schema.CourseStatus.Archived
+      );
+      addPurchase(archived.id, 100, "2024-01-01T00:00:00.000Z");
+
+      expect(hasAnalytics(retired.id)).toBe(true);
     });
   });
 });

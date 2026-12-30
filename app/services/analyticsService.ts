@@ -1,4 +1,4 @@
-import { and, eq, gte, sql, sum } from "drizzle-orm";
+import { and, eq, gte, isNotNull, or, sql, sum } from "drizzle-orm";
 import { db } from "~/db";
 import { CourseStatus, courses, purchases } from "~/db/schema";
 import {
@@ -70,12 +70,20 @@ function purchaseScope(instructorId: number | null, range: AnalyticsRange) {
   );
 }
 
-export function hasPublishedCourse(instructorId: number | null): boolean {
+/**
+ * Whether there is anything to show: a published course, or a sale at any time.
+ * Sales count on their own so archiving every course doesn't hide past revenue.
+ */
+export function hasAnalytics(instructorId: number | null): boolean {
   const course = db
     .select({ id: courses.id })
     .from(courses)
+    .leftJoin(purchases, eq(purchases.courseId, courses.id))
     .where(
-      and(eq(courses.status, CourseStatus.Published), taughtBy(instructorId))
+      and(
+        taughtBy(instructorId),
+        or(eq(courses.status, CourseStatus.Published), isNotNull(purchases.id))
+      )
     )
     .limit(1)
     .get();
