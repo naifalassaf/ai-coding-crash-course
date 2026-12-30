@@ -272,7 +272,7 @@ function Overview({
               message={
                 range === "all"
                   ? "Revenue will be charted here once a course sells."
-                  : "Try a longer range to see earlier sales."
+                  : "If anything sold earlier, a longer range will show it."
               }
             />
           ) : (
@@ -317,7 +317,7 @@ function Overview({
               message={
                 range === "all"
                   ? "Your biggest customers will be ranked here once a course sells."
-                  : "Try a longer range to see earlier buyers."
+                  : "If anyone bought earlier, a longer range will show them."
               }
             />
           ) : (

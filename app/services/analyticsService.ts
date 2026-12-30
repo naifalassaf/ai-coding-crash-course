@@ -88,11 +88,16 @@ function taughtBy(instructorId: number | null) {
     : eq(courses.instructorId, instructorId);
 }
 
-function purchaseScope(instructorId: number | null, range: AnalyticsRange) {
+/** The instructor's rows whose date falls in the range. Needs courses joined. */
+function scopeTo(
+  instructorId: number | null,
+  range: AnalyticsRange,
+  date: typeof purchases.createdAt | typeof enrollments.enrolledAt
+) {
   const cutoff = resolveCutoff(range);
   return and(
     taughtBy(instructorId),
-    cutoff === null ? undefined : gte(purchases.createdAt, cutoff)
+    cutoff === null ? undefined : gte(date, cutoff)
   );
 }
 
@@ -145,7 +150,7 @@ export function getRevenueSummary(
     .select({ gross: sum(purchases.amountPaid).mapWith(Number) })
     .from(purchases)
     .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .where(purchaseScope(instructorId, range))
+    .where(scopeTo(instructorId, range, purchases.createdAt))
     .get();
 
   const gross = row?.gross ?? 0;
@@ -170,7 +175,7 @@ export function getRevenueOverTime(
     .select({ period, gross: sum(purchases.amountPaid).mapWith(Number) })
     .from(purchases)
     .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .where(purchaseScope(instructorId, range))
+    .where(scopeTo(instructorId, range, purchases.createdAt))
     .groupBy(period)
     .orderBy(period)
     .all();
@@ -199,25 +204,18 @@ export function getAudienceCounts(
   instructorId: number | null,
   range: AnalyticsRange
 ) {
-  const cutoff = resolveCutoff(range);
-
   const bought = db
     .select({ count: countDistinct(purchases.userId) })
     .from(purchases)
     .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .where(purchaseScope(instructorId, range))
+    .where(scopeTo(instructorId, range, purchases.createdAt))
     .get();
 
   const enrolled = db
     .select({ count: countDistinct(enrollments.userId) })
     .from(enrollments)
     .innerJoin(courses, eq(enrollments.courseId, courses.id))
-    .where(
-      and(
-        taughtBy(instructorId),
-        cutoff === null ? undefined : gte(enrollments.enrolledAt, cutoff)
-      )
-    )
+    .where(scopeTo(instructorId, range, enrollments.enrolledAt))
     .get();
 
   return { buyers: bought?.count ?? 0, students: enrolled?.count ?? 0 };
@@ -247,7 +245,7 @@ export function getTopBuyers(
     .innerJoin(courses, eq(purchases.courseId, courses.id))
     .innerJoin(users, eq(purchases.userId, users.id))
     .leftJoin(seats, eq(seats.purchaseId, purchases.id))
-    .where(purchaseScope(instructorId, range))
+    .where(scopeTo(instructorId, range, purchases.createdAt))
     .groupBy(users.id)
     .orderBy(desc(spent), asc(users.id))
     .limit(TOP_BUYERS_LIMIT)
@@ -291,7 +289,7 @@ export function getRevenueByStudent(
     .innerJoin(users, eq(users.id, studentId))
     .where(
       and(
-        purchaseScope(instructorId, range),
+        scopeTo(instructorId, range, purchases.createdAt),
         exists(
           db
             .select({ id: enrollments.id })
