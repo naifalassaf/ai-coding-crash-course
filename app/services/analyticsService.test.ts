@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { eq } from "drizzle-orm";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import * as schema from "~/db/schema";
 
@@ -13,7 +14,10 @@ vi.mock("~/db", () => ({
 
 import {
   getAudienceCounts,
+  getCourseCompletion,
+  getCourseOptions,
   getCourseRatings,
+  getLessonFunnel,
   getRevenueByStudent,
   getRevenueOverTime,
   getRevenueSummary,
@@ -152,6 +156,60 @@ function comment(
     .values({ userId, lessonId, parentId, body: "Text" })
     .returning()
     .get();
+}
+
+/** Adds a module of titled lessons, returning the lesson ids in course order. */
+function addModule(
+  courseId: number,
+  title: string,
+  position: number,
+  lessonTitles: string[]
+) {
+  const module = testDb
+    .insert(schema.modules)
+    .values({ courseId, title, position })
+    .returning()
+    .get();
+  return lessonTitles.map(
+    (lessonTitle, index) =>
+      testDb
+        .insert(schema.lessons)
+        .values({
+          moduleId: module.id,
+          title: lessonTitle,
+          position: index + 1,
+        })
+        .returning()
+        .get().id
+  );
+}
+
+function setProgress(
+  userId: number,
+  lessonIds: number[],
+  status = schema.LessonProgressStatus.Completed
+) {
+  for (const lessonId of lessonIds) {
+    testDb
+      .insert(schema.lessonProgress)
+      .values({ userId, lessonId, status })
+      .run();
+  }
+}
+
+/** Enrolls a new student who has completed the given lessons. */
+function addLearner(name: string, courseId: number, completed: number[] = []) {
+  const student = addStudent(name);
+  enroll(student.id, courseId);
+  setProgress(student.id, completed);
+  return student;
+}
+
+/** The funnel's lessons as [title, reached, dropped], module grouping removed. */
+function funnelSteps(courseId: number) {
+  return getLessonFunnel(courseId).flatMap((module) =>
+    module.lessons.map((l) => [l.title, l.reached, l.dropped])
+  );
 }
 
 describe("analyticsService", () => {
@@ -611,6 +669,210 @@ describe("analyticsService", () => {
 
     it("is empty for an instructor with no data", () => {
       expect(getCourseRatings(addInstructor("Empty").id)).toEqual([]);
+    });
+  });
+
+  describe("getLessonFunnel", () => {
+    it("descends through the course, with each drop beside its lesson", () => {
+      const [a, b, c] = addModule(base.course.id, "Module", 1, ["A", "B", "C"]);
+      addLearner("Never", base.course.id);
+      addLearner("One", base.course.id, [a]);
+      addLearner("Two", base.course.id, [a, b]);
+      addLearner("Three", base.course.id, [a, b, c]);
+      addLearner("Four", base.course.id, [a, b, c]);
+
+      expect(funnelSteps(base.course.id)).toEqual([
+        ["A", 4, 1],
+        ["B", 3, 1],
+        ["C", 2, 1],
+      ]);
+    });
+
+    it("counts a student who skipped a lesson and carried on as present", () => {
+      const [a, b, c] = addModule(base.course.id, "Module", 1, ["A", "B", "C"]);
+      addLearner("Skipper", base.course.id, [a, c]);
+      addLearner("Quitter", base.course.id, [a, b]);
+
+      expect(funnelSteps(base.course.id)).toEqual([
+        ["A", 2, 0],
+        ["B", 2, 0],
+        ["C", 1, 1],
+      ]);
+    });
+
+    it("counts an in-progress lesson as reached, but not one not started", () => {
+      const [a, b, c] = addModule(base.course.id, "Module", 1, ["A", "B", "C"]);
+      const student = addLearner("Learner", base.course.id, [a]);
+      setProgress(student.id, [b], schema.LessonProgressStatus.InProgress);
+      setProgress(student.id, [c], schema.LessonProgressStatus.NotStarted);
+
+      expect(funnelSteps(base.course.id)).toEqual([
+        ["A", 1, 0],
+        ["B", 1, 0],
+        ["C", 0, 1],
+      ]);
+    });
+
+    it("groups lessons by module in course order, with subtotals", () => {
+      // Inserted last module first, so row order can't pass for course order.
+      const [c, d] = addModule(base.course.id, "Second", 2, ["C", "D"]);
+      const [a, b] = addModule(base.course.id, "First", 1, ["A", "B"]);
+      addLearner("Never", base.course.id);
+      addLearner("One", base.course.id, [a]);
+      addLearner("Three", base.course.id, [a, b, c]);
+      addLearner("Four", base.course.id, [a, b, c, d]);
+
+      const lesson = (
+        id: number,
+        title: string,
+        reached: number,
+        dropped: number,
+        percent: number
+      ) => ({ id, title, reached, dropped, percent });
+
+      expect(getLessonFunnel(base.course.id)).toEqual([
+        {
+          id: expect.any(Number),
+          title: "First",
+          reached: 3,
+          dropped: 2,
+          percent: 75,
+          lessons: [lesson(a, "A", 3, 1, 75), lesson(b, "B", 2, 1, 50)],
+        },
+        {
+          id: expect.any(Number),
+          title: "Second",
+          reached: 2,
+          dropped: 1,
+          percent: 50,
+          lessons: [lesson(c, "C", 2, 0, 50), lesson(d, "D", 1, 1, 25)],
+        },
+      ]);
+    });
+
+    it("leaves out other courses and people who aren't enrolled", () => {
+      const [a] = addModule(base.course.id, "Module", 1, ["A"]);
+      const other = addCourse(base.instructor.id, "other");
+      const [x] = addModule(other.id, "Other", 1, ["X"]);
+      addLearner("Elsewhere", other.id, [x]);
+      addLearner("Both", base.course.id, [x]);
+      setProgress(base.instructor.id, [a]);
+
+      expect(funnelSteps(base.course.id)).toEqual([["A", 0, 1]]);
+    });
+
+    it("is empty without lessons and all zeroes without students", () => {
+      addLearner("Early", base.course.id);
+      expect(getLessonFunnel(base.course.id)).toEqual([]);
+
+      const unsold = addCourse(base.instructor.id, "unsold");
+      addModule(unsold.id, "Module", 1, ["A"]);
+      expect(getLessonFunnel(unsold.id)).toMatchObject([
+        { reached: 0, dropped: 0, percent: 0, lessons: [{ percent: 0 }] },
+      ]);
+    });
+  });
+
+  describe("getCourseCompletion", () => {
+    it("averages progress over everyone enrolled, apart from who finished", () => {
+      const lessons = addModule(base.course.id, "Module", 1, [
+        "A",
+        "B",
+        "C",
+        "D",
+      ]);
+      addLearner("Never", base.course.id);
+      addLearner("Half", base.course.id, lessons.slice(0, 2));
+      addLearner("Most", base.course.id, lessons.slice(0, 3));
+      addLearner("Done", base.course.id, lessons);
+
+      // (0 + 50 + 75 + 100) / 4 = 56.25, while only one of four finished.
+      expect(getCourseCompletion(base.course.id)).toEqual({
+        students: 4,
+        lessons: 4,
+        averageProgress: 56,
+        finished: 1,
+      });
+    });
+
+    it("gives every lesson the same weight, whatever its duration", () => {
+      const [short, long] = addModule(base.course.id, "Module", 1, ["A", "B"]);
+      testDb
+        .update(schema.lessons)
+        .set({ durationMinutes: 99 })
+        .where(eq(schema.lessons.id, long))
+        .run();
+      addLearner("Learner", base.course.id, [short]);
+
+      expect(getCourseCompletion(base.course.id).averageProgress).toBe(50);
+    });
+
+    it("needs every current lesson completed, ignoring the enrollment date", () => {
+      const [a, b] = addModule(base.course.id, "Module", 1, ["A", "B"]);
+      const marked = addLearner("Marked", base.course.id, [a]);
+      setProgress(marked.id, [b], schema.LessonProgressStatus.InProgress);
+      testDb.update(schema.enrollments).set({ completedAt: NOW }).run();
+      addLearner("Unmarked", base.course.id, [a, b]);
+
+      expect(getCourseCompletion(base.course.id)).toMatchObject({
+        averageProgress: 75,
+        finished: 1,
+      });
+    });
+
+    it("leaves out other courses and people who aren't enrolled", () => {
+      const [a] = addModule(base.course.id, "Module", 1, ["A"]);
+      const other = addCourse(base.instructor.id, "other");
+      const [x] = addModule(other.id, "Other", 1, ["X"]);
+      addLearner("Learner", base.course.id, [x]);
+      setProgress(base.instructor.id, [a]);
+
+      expect(getCourseCompletion(base.course.id)).toEqual({
+        students: 1,
+        lessons: 1,
+        averageProgress: 0,
+        finished: 0,
+      });
+    });
+
+    it("is zero, never NaN, without lessons or without students", () => {
+      expect(getCourseCompletion(base.course.id)).toEqual({
+        students: 0,
+        lessons: 0,
+        averageProgress: 0,
+        finished: 0,
+      });
+
+      // Nobody has finished a course that has nothing in it.
+      addLearner("Early", base.course.id);
+      expect(getCourseCompletion(base.course.id)).toEqual({
+        students: 1,
+        lessons: 0,
+        averageProgress: 0,
+        finished: 0,
+      });
+    });
+  });
+
+  describe("getCourseOptions", () => {
+    it("lists all the instructor's own courses by title, drafts included", () => {
+      const rival = addInstructor("Rival");
+      const theirs = addCourse(rival.id, "Theirs");
+      const draft = addCourse(
+        base.instructor.id,
+        "Another",
+        schema.CourseStatus.Draft
+      );
+
+      const ids = (instructorId: number | null) =>
+        getCourseOptions(instructorId).map(({ id }) => id);
+      expect(ids(base.instructor.id)).toEqual([draft.id, base.course.id]);
+      expect(ids(rival.id)).toEqual([theirs.id]);
+      expect(ids(null)).toHaveLength(3);
+    });
+
+    it("is empty for an instructor with no courses", () => {
+      expect(getCourseOptions(addInstructor("New").id)).toEqual([]);
     });
   });
 

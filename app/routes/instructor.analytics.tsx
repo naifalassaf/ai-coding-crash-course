@@ -10,7 +10,10 @@ import type { Route } from "./+types/instructor.analytics";
 import { requireInstructorOrAdmin } from "~/lib/access.server";
 import {
   getAudienceCounts,
+  getCourseCompletion,
+  getCourseOptions,
   getCourseRatings,
+  getLessonFunnel,
   getRevenueOverTime,
   getRevenueSummary,
   getTopBuyers,
@@ -19,7 +22,7 @@ import {
   hasAnalytics,
 } from "~/services/analyticsService";
 import { getUsersByRole } from "~/services/userService";
-import { UserRole } from "~/db/schema";
+import { CourseStatus, UserRole } from "~/db/schema";
 import {
   ANALYTICS_RANGES,
   PLATFORM_FEE_PERCENT,
@@ -41,7 +44,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { AlertTriangle, BarChart3, GraduationCap } from "lucide-react";
 
 // ─── Instructor Analytics ───
-// Tab, range and selected instructor all live in the URL, so any view can be
+// Tab, range, instructor and course all live in the URL, so any view can be
 // bookmarked or shared. All figures come ready-made from analyticsService.
 
 const DEFAULT_RANGE: AnalyticsRange = "30d";
@@ -91,6 +94,18 @@ export async function loader({ request }: Route.LoaderArgs) {
     }
   }
 
+  // Looked up among this instructor's own courses, so a course belonging to
+  // someone else is as unknown as one that doesn't exist.
+  const courses = getCourseOptions(instructorId);
+  const requestedCourse = params.get("course");
+  const course = requestedCourse
+    ? courses.find(({ id }) => id === Number(requestedCourse))
+    : (courses.find(({ status }) => status === CourseStatus.Published) ??
+      courses.at(0));
+  if (requestedCourse && !course) {
+    throw data("Course not found.", { status: 404 });
+  }
+
   const range = parseRange(params.get("range"));
 
   return {
@@ -107,6 +122,14 @@ export async function loader({ request }: Route.LoaderArgs) {
     unansweredQuestions: getUnansweredQuestionCount(instructorId),
     unredeemedSeats: getUnredeemedSeatCount(instructorId),
     ratings: getCourseRatings(instructorId),
+    courses,
+    courseDetail: course
+      ? {
+          courseId: course.id,
+          completion: getCourseCompletion(course.id),
+          funnel: getLessonFunnel(course.id),
+        }
+      : null,
   };
 }
 
@@ -126,6 +149,8 @@ export default function InstructorAnalytics({
         const next = new URLSearchParams(previous);
         if (value) next.set(name, value);
         else next.delete(name);
+        // The selected course belongs to the previous instructor.
+        if (name === "instructor") next.delete("course");
         return next;
       },
       { preventScrollReset: true }
@@ -206,10 +231,12 @@ export default function InstructorAnalytics({
           )}
         </TabsContent>
         <TabsContent value="course">
-          {loaderData.hasAnalytics ? (
-            <EmptyPanel
-              title="Course detail is coming soon"
-              message="Student progress, lesson drop-off and quiz results for a single course will appear here."
+          {loaderData.hasAnalytics && loaderData.courseDetail ? (
+            <CourseDetail
+              {...loaderData.courseDetail}
+              isLoading={isLoading}
+              courses={loaderData.courses}
+              onSelectCourse={(courseId) => setParam("course", courseId)}
             />
           ) : (
             <NoPublishedCourses isAdmin={isAdmin} />
@@ -393,6 +420,158 @@ function Overview({
   );
 }
 
+type CourseDetailData = NonNullable<LoaderData["courseDetail"]>;
+
+function CourseDetail({
+  courseId,
+  completion,
+  funnel,
+  courses,
+  isLoading,
+  onSelectCourse,
+}: CourseDetailData & {
+  isLoading: boolean;
+  courses: LoaderData["courses"];
+  onSelectCourse: (courseId: string) => void;
+}) {
+  const { students, lessons, averageProgress, finished } = completion;
+
+  return (
+    <div className="space-y-6">
+      <select
+        aria-label="Course"
+        value={courseId}
+        onChange={(event) => onSelectCourse(event.target.value)}
+        className="h-9 max-w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {courses.map((course) => (
+          <option key={course.id} value={course.id}>
+            {course.title}
+            {course.status === CourseStatus.Published
+              ? ""
+              : ` (${course.status})`}
+          </option>
+        ))}
+      </select>
+
+      {/* The picker stays put while loading, so it keeps keyboard focus. */}
+      {isLoading ? (
+        <CourseDetailSkeleton />
+      ) : lessons === 0 ? (
+        <Card>
+          <CardContent>
+            <EmptyPanel
+              title="No lessons yet"
+              message="Student progress and lesson drop-off will appear here once this course has lessons."
+            />
+          </CardContent>
+        </Card>
+      ) : students === 0 ? (
+        <Card>
+          <CardContent>
+            <EmptyPanel
+              title="No students yet"
+              message="Student progress and lesson drop-off will appear here once someone enrolls in this course."
+            />
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          <div className="grid gap-6 sm:grid-cols-2">
+            <Figure
+              label="Average progress (all time)"
+              value={`${averageProgress}%`}
+              description="Share of lessons completed, averaged across every enrolled student"
+            >
+              <Bar percent={averageProgress} />
+            </Figure>
+            <Figure
+              label="Finished (all time)"
+              value={`${finished} of ${students}`}
+              description="Enrolled students who completed every lesson currently in the course"
+            />
+          </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Lesson drop-off (all time)</CardTitle>
+              <CardDescription>
+                Of {students} enrolled {students === 1 ? "student" : "students"}
+                , how many got at least as far as each lesson. The number after
+                each bar is how many were lost since the lesson before, or since
+                enrolling for the first lesson.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-8">
+              {funnel.map((module) => (
+                <FunnelModule key={module.id} module={module} />
+              ))}
+            </CardContent>
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}
+
+function FunnelModule({
+  module,
+}: {
+  module: CourseDetailData["funnel"][number];
+}) {
+  return (
+    <section>
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-4 border-b pb-2">
+        <h3 className="text-sm font-semibold">{module.title}</h3>
+        <p className="text-xs text-muted-foreground tabular-nums">
+          {module.reached} reached this module ({module.percent}%) ·{" "}
+          {module.dropped} lost
+        </p>
+      </div>
+      <ol className="space-y-3">
+        {module.lessons.map((lesson) => (
+          <li
+            key={lesson.id}
+            className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 text-sm sm:grid-cols-[minmax(0,14rem)_1fr_5rem_4rem]"
+          >
+            <span className="col-span-2 sm:col-span-1">{lesson.title}</span>
+            <Bar percent={lesson.percent} />
+            <span className="text-right tabular-nums">
+              {lesson.reached}{" "}
+              <span className="text-muted-foreground">({lesson.percent}%)</span>
+            </span>
+            <span
+              className={cn(
+                "col-start-2 text-right font-medium tabular-nums sm:col-start-auto",
+                lesson.dropped === 0
+                  ? "text-muted-foreground"
+                  : "text-destructive"
+              )}
+            >
+              <span aria-hidden>
+                {lesson.dropped === 0 ? "—" : `−${lesson.dropped}`}
+              </span>
+              <span className="sr-only">{lesson.dropped} lost</span>
+            </span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/** Decorative: always shown beside the number it draws. */
+function Bar({ percent }: { percent: number }) {
+  return (
+    <div aria-hidden className="h-2 overflow-hidden rounded-full bg-muted">
+      <div
+        className="h-full rounded-full bg-primary"
+        style={{ width: `${percent}%` }}
+      />
+    </div>
+  );
+}
+
 function TopBuyers({ buyers }: { buyers: LoaderData["topBuyers"] }) {
   const heading =
     "px-4 py-3 text-xs font-medium uppercase tracking-wider text-muted-foreground";
@@ -518,6 +697,17 @@ function OverviewSkeleton() {
       </div>
       <PanelSkeleton className="h-32" />
     </div>
+  );
+}
+
+function CourseDetailSkeleton() {
+  return (
+    <>
+      <div className="grid gap-6 sm:grid-cols-2">
+        <FigureSkeletons count={2} />
+      </div>
+      <PanelSkeleton className="h-96" />
+    </>
   );
 }
 

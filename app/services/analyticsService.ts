@@ -7,6 +7,7 @@ import {
   eq,
   exists,
   gte,
+  inArray,
   isNotNull,
   isNull,
   or,
@@ -16,10 +17,14 @@ import {
 import { db } from "~/db";
 import {
   CourseStatus,
+  LessonProgressStatus,
   coupons,
   courseRatings,
   courses,
   enrollments,
+  lessonProgress,
+  lessons,
+  modules,
   purchases,
   users,
 } from "~/db/schema";
@@ -332,4 +337,175 @@ export function getCourseRatings(instructorId: number | null) {
     ...course,
     ...summaries.get(course.courseId)!,
   }));
+}
+
+function countStudents(courseId: number): number {
+  const row = db
+    .select({ count: countDistinct(enrollments.userId) })
+    .from(enrollments)
+    .where(eq(enrollments.courseId, courseId))
+    .get();
+
+  return row?.count ?? 0;
+}
+
+/**
+ * How many enrolled students reached at least each lesson, by module, in course
+ * order. In-progress counts as reached, and so does a skipped lesson with a
+ * later one reached, so the numbers only ever descend. A drop is measured from
+ * the step before, or from everyone enrolled for the first lesson. Percentages
+ * are of enrolled students. All time: progress has no start date to filter by.
+ */
+export function getLessonFunnel(courseId: number) {
+  const ranked = db
+    .select({
+      lessonId: lessons.id,
+      rank: sql<number>`row_number() over (order by ${modules.position}, ${modules.id}, ${lessons.position}, ${lessons.id})`.as(
+        "rank"
+      ),
+    })
+    .from(lessons)
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(eq(modules.courseId, courseId))
+    .as("ranked");
+
+  const steps = db
+    .select({
+      rank: ranked.rank,
+      lessonId: lessons.id,
+      title: lessons.title,
+      moduleId: modules.id,
+      moduleTitle: modules.title,
+    })
+    .from(ranked)
+    .innerJoin(lessons, eq(lessons.id, ranked.lessonId))
+    .innerJoin(modules, eq(modules.id, lessons.moduleId))
+    .orderBy(sql`${ranked.rank}`)
+    .all();
+
+  // One row per student who reached anything: the furthest lesson they got to.
+  const furthest = db
+    .select({
+      userId: enrollments.userId,
+      rank: sql<number>`max(${ranked.rank})`.as("furthest_rank"),
+    })
+    .from(enrollments)
+    .innerJoin(lessonProgress, eq(lessonProgress.userId, enrollments.userId))
+    .innerJoin(ranked, eq(ranked.lessonId, lessonProgress.lessonId))
+    .where(
+      and(
+        eq(enrollments.courseId, courseId),
+        inArray(lessonProgress.status, [
+          LessonProgressStatus.InProgress,
+          LessonProgressStatus.Completed,
+        ])
+      )
+    )
+    .groupBy(enrollments.userId)
+    .as("furthest");
+
+  const stopped = db
+    .select({ rank: furthest.rank, students: count() })
+    .from(furthest)
+    .groupBy(sql`${furthest.rank}`)
+    .all();
+  const stoppedAt = new Map(stopped.map((row) => [row.rank, row.students]));
+
+  const students = countStudents(courseId);
+  const percentOfStudents = (reached: number) =>
+    students === 0 ? 0 : Math.round((reached / students) * 100);
+
+  type Step = {
+    id: number;
+    title: string;
+    reached: number;
+    dropped: number;
+    percent: number;
+  };
+  const funnel: (Step & { lessons: Step[] })[] = [];
+
+  let previous = students;
+  let reached = stopped.reduce((total, row) => total + row.students, 0);
+  for (const step of steps) {
+    const dropped = previous - reached;
+    const counts = { reached, dropped, percent: percentOfStudents(reached) };
+
+    if (funnel.at(-1)?.id !== step.moduleId) {
+      funnel.push({
+        id: step.moduleId,
+        title: step.moduleTitle,
+        ...counts,
+        dropped: 0,
+        lessons: [],
+      });
+    }
+    const module = funnel.at(-1)!;
+    module.dropped += dropped;
+    module.lessons.push({ id: step.lessonId, title: step.title, ...counts });
+
+    previous = reached;
+    reached -= stoppedAt.get(step.rank) ?? 0;
+  }
+
+  return funnel;
+}
+
+/**
+ * Average progress across everyone enrolled, as a whole percentage, and how
+ * many of them finished. Progress is completed lessons over total lessons, not
+ * weighted by duration. Finished means every current lesson is completed:
+ * enrollments.completedAt is never set by the app, so it can't be used. All
+ * time, like the funnel.
+ */
+export function getCourseCompletion(courseId: number) {
+  const students = countStudents(courseId);
+  const lessonCount =
+    db
+      .select({ count: count() })
+      .from(lessons)
+      .innerJoin(modules, eq(lessons.moduleId, modules.id))
+      .where(eq(modules.courseId, courseId))
+      .get()?.count ?? 0;
+
+  // One row per student with anything completed; the rest are at zero.
+  const completedByStudent = db
+    .select({ completed: countDistinct(lessonProgress.lessonId) })
+    .from(enrollments)
+    .innerJoin(lessonProgress, eq(lessonProgress.userId, enrollments.userId))
+    .innerJoin(lessons, eq(lessons.id, lessonProgress.lessonId))
+    .innerJoin(modules, eq(modules.id, lessons.moduleId))
+    .where(
+      and(
+        eq(enrollments.courseId, courseId),
+        eq(modules.courseId, courseId),
+        eq(lessonProgress.status, LessonProgressStatus.Completed)
+      )
+    )
+    .groupBy(enrollments.userId)
+    .all();
+
+  const completed = completedByStudent.reduce(
+    (total, row) => total + row.completed,
+    0
+  );
+  const possible = students * lessonCount;
+
+  return {
+    students,
+    lessons: lessonCount,
+    averageProgress:
+      possible === 0 ? 0 : Math.round((completed / possible) * 100),
+    finished: completedByStudent.filter((row) => row.completed === lessonCount)
+      .length,
+  };
+}
+
+/** Every course the instructor owns, whatever its status, for the picker. */
+export function getCourseOptions(instructorId: number | null) {
+  return db
+    .select({ id: courses.id, title: courses.title, status: courses.status })
+    .from(courses)
+    .where(taughtBy(instructorId))
+    .orderBy(asc(courses.title), asc(courses.id))
+    .all();
 }
