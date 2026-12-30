@@ -54,9 +54,8 @@ type SeededLesson = {
 
 // Inserts a course's modules and lessons, returning the lessons in course order.
 function insertModules(
-  courseId: number,
-  modules: { title: string; lessons: LessonSeed[] }[],
-  createdDaysAgo: number
+  course: { id: number; createdAt: string },
+  modules: { title: string; lessons: LessonSeed[] }[]
 ): SeededLesson[] {
   const seeded: SeededLesson[] = [];
 
@@ -64,10 +63,10 @@ function insertModules(
     const mod = db
       .insert(schema.modules)
       .values({
-        courseId,
+        courseId: course.id,
         title: modData.title,
         position: mi + 1,
-        createdAt: daysAgo(createdDaysAgo - mi),
+        createdAt: course.createdAt,
       })
       .returning()
       .get();
@@ -83,7 +82,7 @@ function insertModules(
           githubRepoUrl: lessonData.githubRepoUrl ?? null,
           position: li + 1,
           durationMinutes: lessonData.duration,
-          createdAt: daysAgo(createdDaysAgo - mi),
+          createdAt: course.createdAt,
         })
         .returning()
         .get();
@@ -99,8 +98,8 @@ function insertModules(
 }
 
 // ─── Cohort ───
-// A year of students beyond the original cast. Rows are explicit rather than
-// random so that every analytics figure can be checked by hand.
+// A year of new students, plus Emma and James from the original cast, who also
+// buy the React course. Rows are explicit rather than random so that every analytics figure can be checked by hand.
 
 // How often the real player reports its position while playing.
 const HEARTBEAT_SECONDS = 10;
@@ -123,7 +122,7 @@ type EnrollmentSeed = {
   markedFinished?: boolean;
 };
 
-// Append only — see the note on user order in seed().
+// Append only, so that existing user ids stay stable across reseeds.
 const NEW_STUDENTS: { name: string; country: string }[] = [
   { name: "Noah Patel", country: "IN" },
   { name: "Ava Nguyen", country: "VN" },
@@ -1113,7 +1112,7 @@ Practice by converting an existing JavaScript project to TypeScript. Start with 
     },
   ];
 
-  const course1Lessons = insertModules(course1.id, c1Modules, 365);
+  const course1Lessons = insertModules(course1, c1Modules);
   const course1LessonIds = course1Lessons.map((l) => l.id);
 
   console.log(
@@ -1580,7 +1579,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     },
   ];
 
-  const course2Lessons = insertModules(course2.id, c2Modules, 330);
+  const course2Lessons = insertModules(course2, c2Modules);
   const course2LessonIds = course2Lessons.map((l) => l.id);
 
   console.log(
@@ -1617,64 +1616,60 @@ Most React codebases don't break all at once. They get slower to change, one pro
     .returning()
     .all();
 
-  const course3Lessons = insertModules(
-    course3.id,
-    [
-      {
-        title: "Component Design",
-        lessons: [
-          {
-            title: "Composition over Configuration",
-            duration: 11,
-            videoUrl: "https://www.youtube.com/watch?v=zQnBQ4tB3ZA",
-            content:
-              "## Composition\n\nPass children instead of adding another boolean prop.",
-          },
-          {
-            title: "Compound Components",
-            duration: 14,
-            videoUrl: "https://www.youtube.com/watch?v=zQnBQ4tB3ZA",
-            content:
-              "## Compound Components\n\nLet related components share state implicitly, the way `<select>` and `<option>` do.",
-          },
-          {
-            title: "Controlled and Uncontrolled Inputs",
-            duration: 12,
-            videoUrl: "https://www.youtube.com/watch?v=zQnBQ4tB3ZA",
-            content:
-              "## Who Owns the State?\n\nDecide whether the parent or the DOM is the source of truth.",
-          },
-        ],
-      },
-      {
-        title: "State and Data",
-        lessons: [
-          {
-            title: "Custom Hooks",
-            duration: 16,
-            videoUrl: "https://www.youtube.com/watch?v=zQnBQ4tB3ZA",
-            content:
-              "## Custom Hooks\n\nExtract behaviour, not markup, into reusable functions.",
-          },
-          {
-            title: "Reducers and Context",
-            duration: 18,
-            videoUrl: "https://www.youtube.com/watch?v=zQnBQ4tB3ZA",
-            content:
-              "## Reducers and Context\n\nModel state changes as events and share them without prop drilling.",
-          },
-          {
-            title: "Loading Data with Suspense",
-            duration: 15,
-            videoUrl: "https://www.youtube.com/watch?v=zQnBQ4tB3ZA",
-            content:
-              "## Suspense\n\nDeclare loading states where they belong in the tree.",
-          },
-        ],
-      },
-    ],
-    20
-  );
+  const course3Lessons = insertModules(course3, [
+    {
+      title: "Component Design",
+      lessons: [
+        {
+          title: "Composition over Configuration",
+          duration: 11,
+          videoUrl: "https://www.youtube.com/watch?v=zQnBQ4tB3ZA",
+          content:
+            "## Composition\n\nPass children instead of adding another boolean prop.",
+        },
+        {
+          title: "Compound Components",
+          duration: 14,
+          videoUrl: "https://www.youtube.com/watch?v=zQnBQ4tB3ZA",
+          content:
+            "## Compound Components\n\nLet related components share state implicitly, the way `<select>` and `<option>` do.",
+        },
+        {
+          title: "Controlled and Uncontrolled Inputs",
+          duration: 12,
+          videoUrl: "https://www.youtube.com/watch?v=zQnBQ4tB3ZA",
+          content:
+            "## Who Owns the State?\n\nDecide whether the parent or the DOM is the source of truth.",
+        },
+      ],
+    },
+    {
+      title: "State and Data",
+      lessons: [
+        {
+          title: "Custom Hooks",
+          duration: 16,
+          videoUrl: "https://www.youtube.com/watch?v=zQnBQ4tB3ZA",
+          content:
+            "## Custom Hooks\n\nExtract behaviour, not markup, into reusable functions.",
+        },
+        {
+          title: "Reducers and Context",
+          duration: 18,
+          videoUrl: "https://www.youtube.com/watch?v=zQnBQ4tB3ZA",
+          content:
+            "## Reducers and Context\n\nModel state changes as events and share them without prop drilling.",
+        },
+        {
+          title: "Loading Data with Suspense",
+          duration: 15,
+          videoUrl: "https://www.youtube.com/watch?v=zQnBQ4tB3ZA",
+          content:
+            "## Suspense\n\nDeclare loading states where they belong in the tree.",
+        },
+      ],
+    },
+  ]);
 
   // ─── Course 4: Docker for Node.js Developers (Marcus Johnson) ───
   // Published but never sold: no purchases, enrollments or progress.
@@ -1699,38 +1694,34 @@ Learn just enough Docker to package a Node.js app, run it alongside its database
     .returning()
     .all();
 
-  insertModules(
-    course4.id,
-    [
-      {
-        title: "Containers for Node.js",
-        lessons: [
-          {
-            title: "Images and Containers",
-            duration: 9,
-            videoUrl: "https://www.youtube.com/watch?v=lsMQRaeKNDk",
-            content:
-              "## Images and Containers\n\nAn image is a template. A container is a running instance of it.",
-          },
-          {
-            title: "Writing a Dockerfile",
-            duration: 14,
-            videoUrl: "https://www.youtube.com/watch?v=lsMQRaeKNDk",
-            content:
-              "## Your First Dockerfile\n\nOrder the layers so that dependencies are cached.",
-          },
-          {
-            title: "Docker Compose for Development",
-            duration: 16,
-            videoUrl: "https://www.youtube.com/watch?v=lsMQRaeKNDk",
-            content:
-              "## Docker Compose\n\nRun your API and its database with one command.",
-          },
-        ],
-      },
-    ],
-    45
-  );
+  insertModules(course4, [
+    {
+      title: "Containers for Node.js",
+      lessons: [
+        {
+          title: "Images and Containers",
+          duration: 9,
+          videoUrl: "https://www.youtube.com/watch?v=lsMQRaeKNDk",
+          content:
+            "## Images and Containers\n\nAn image is a template. A container is a running instance of it.",
+        },
+        {
+          title: "Writing a Dockerfile",
+          duration: 14,
+          videoUrl: "https://www.youtube.com/watch?v=lsMQRaeKNDk",
+          content:
+            "## Your First Dockerfile\n\nOrder the layers so that dependencies are cached.",
+        },
+        {
+          title: "Docker Compose for Development",
+          duration: 16,
+          videoUrl: "https://www.youtube.com/watch?v=lsMQRaeKNDk",
+          content:
+            "## Docker Compose\n\nRun your API and its database with one command.",
+        },
+      ],
+    },
+  ]);
 
   // ─── Course 5: Advanced Type-Level TypeScript (Sarah Chen) ───
   // Still a draft, so it cannot have been bought.
@@ -1755,34 +1746,30 @@ A follow-up to Introduction to TypeScript for developers who want to write the t
     .returning()
     .all();
 
-  insertModules(
-    course5.id,
-    [
-      {
-        title: "Types as a Language",
-        lessons: [
-          {
-            title: "Inference with infer",
-            duration: 15,
-            content:
-              "## The infer Keyword\n\nPull a type out of the middle of another type.",
-          },
-          {
-            title: "Recursive Types",
-            duration: 18,
-            content:
-              "## Recursive Types\n\nLoop over tuples and strings at the type level.",
-          },
-        ],
-      },
-    ],
-    14
-  );
+  insertModules(course5, [
+    {
+      title: "Types as a Language",
+      lessons: [
+        {
+          title: "Inference with infer",
+          duration: 15,
+          content:
+            "## The infer Keyword\n\nPull a type out of the middle of another type.",
+        },
+        {
+          title: "Recursive Types",
+          duration: 18,
+          content:
+            "## Recursive Types\n\nLoop over tuples and strings at the type level.",
+        },
+      ],
+    },
+  ]);
 
   console.log(`Created ${countRows(schema.courses)} courses in total.`);
 
   // ─── Quizzes ───
-  // Add quizzes to some lessons in both courses
+  // Add quizzes to some lessons in the first two courses
 
   // Quiz 1: TypeScript Basics Quiz (attached to "Your First TypeScript Program", lesson 3 of course 1)
   const [quiz1] = db
@@ -2016,7 +2003,8 @@ A follow-up to Introduction to TypeScript for developers who want to write the t
   );
 
   // ─── Enrollments ───
-  // The original cast. Everyone else is enrolled from COHORT further down.
+  // The original cast in courses 1 and 2. COHORT, further down, enrolls everyone
+  // else, and Emma and James in course 3.
   // - Emma: enrolled in both courses (nearly complete in course 1, mid-way in course 2)
   // - James: enrolled in course 1 only (completed)
   // - Olivia: enrolled in both courses (just started course 1, mid-way in course 2)
