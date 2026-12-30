@@ -1,7 +1,11 @@
 import { and, eq, gte, sql, sum } from "drizzle-orm";
 import { db } from "~/db";
 import { CourseStatus, courses, purchases } from "~/db/schema";
-import { PLATFORM_FEE_PERCENT, type AnalyticsRange } from "~/lib/analytics";
+import {
+  PLATFORM_FEE_PERCENT,
+  type AnalyticsRange,
+  type RevenueGranularity,
+} from "~/lib/analytics";
 
 // ─── Analytics Service ───
 // Aggregate queries behind the instructor analytics page.
@@ -9,8 +13,6 @@ import { PLATFORM_FEE_PERCENT, type AnalyticsRange } from "~/lib/analytics";
 //
 // An instructorId of null spans every instructor (admins). Ranges are passed as
 // tokens: the cutoff is worked out here, so date boundaries stay under test.
-
-export type RevenueGranularity = "day" | "month";
 
 // How much of an ISO timestamp identifies its period: "2026-06-15" or "2026-06".
 const PERIOD_LENGTH: Record<RevenueGranularity, number> = { day: 10, month: 7 };
@@ -54,10 +56,16 @@ function listPeriods(
   }
 }
 
+function taughtBy(instructorId: number | null) {
+  return instructorId === null
+    ? undefined
+    : eq(courses.instructorId, instructorId);
+}
+
 function purchaseScope(instructorId: number | null, range: AnalyticsRange) {
   const cutoff = resolveCutoff(range);
   return and(
-    instructorId === null ? undefined : eq(courses.instructorId, instructorId),
+    taughtBy(instructorId),
     cutoff === null ? undefined : gte(purchases.createdAt, cutoff)
   );
 }
@@ -67,12 +75,7 @@ export function hasPublishedCourse(instructorId: number | null): boolean {
     .select({ id: courses.id })
     .from(courses)
     .where(
-      and(
-        eq(courses.status, CourseStatus.Published),
-        instructorId === null
-          ? undefined
-          : eq(courses.instructorId, instructorId)
-      )
+      and(eq(courses.status, CourseStatus.Published), taughtBy(instructorId))
     )
     .limit(1)
     .get();

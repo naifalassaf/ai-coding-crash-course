@@ -209,9 +209,10 @@ export default function InstructorAnalytics({
 }
 
 function Overview({
+  range,
   summary,
   revenue,
-}: Pick<Route.ComponentProps["loaderData"], "summary" | "revenue">) {
+}: Pick<Route.ComponentProps["loaderData"], "range" | "summary" | "revenue">) {
   return (
     <div className="space-y-6">
       <div className="grid gap-6 sm:grid-cols-3">
@@ -242,8 +243,14 @@ function Overview({
         <CardContent>
           {revenue.points.length === 0 ? (
             <EmptyPanel
-              title="No sales in this time range"
-              message="Revenue will be charted here once a course sells. Try a longer range to see earlier sales."
+              title={
+                range === "all" ? "No sales yet" : "No sales in this time range"
+              }
+              message={
+                range === "all"
+                  ? "Revenue will be charted here once a course sells."
+                  : "Try a longer range to see earlier sales."
+              }
             />
           ) : (
             <RevenueChart {...revenue} />

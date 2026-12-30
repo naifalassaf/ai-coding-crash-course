@@ -5,6 +5,7 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "~/components/ui/chart";
+import type { RevenueGranularity } from "~/lib/analytics";
 import { formatMoney } from "~/lib/utils";
 
 const chartConfig = {
@@ -12,12 +13,12 @@ const chartConfig = {
 } satisfies ChartConfig;
 
 interface RevenueChartProps {
-  granularity: "day" | "month";
+  granularity: RevenueGranularity;
   points: { period: string; gross: number }[];
 }
 
 /** Periods are UTC, so they are labelled in UTC whatever the viewer's zone. */
-function formatPeriod(period: string, granularity: "day" | "month"): string {
+function formatPeriod(period: string, granularity: RevenueGranularity): string {
   return new Date(period).toLocaleDateString("en-US", {
     timeZone: "UTC",
     month: "short",
@@ -57,7 +58,9 @@ export function RevenueChart({ granularity, points }: RevenueChartProps) {
               }
               formatter={(cents) => (
                 <div className="flex flex-1 justify-between gap-4">
-                  <span className="text-muted-foreground">Gross revenue</span>
+                  <span className="text-muted-foreground">
+                    {chartConfig.gross.label}
+                  </span>
                   <span className="font-medium tabular-nums">
                     {formatMoney(Number(cents))}
                   </span>
