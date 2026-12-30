@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   Link,
   data,
@@ -8,8 +9,13 @@ import {
 import type { Route } from "./+types/instructor.analytics";
 import { requireInstructorOrAdmin } from "~/lib/access.server";
 import {
+  getAudienceCounts,
+  getCourseRatings,
   getRevenueOverTime,
   getRevenueSummary,
+  getTopBuyers,
+  getUnansweredQuestionCount,
+  getUnredeemedSeatCount,
   hasAnalytics,
 } from "~/services/analyticsService";
 import { getUsersByRole } from "~/services/userService";
@@ -21,6 +27,7 @@ import {
 } from "~/lib/analytics";
 import { cn, formatMoney } from "~/lib/utils";
 import { RevenueChart } from "~/components/revenue-chart";
+import { StarRating } from "~/components/star-rating";
 import { Button } from "~/components/ui/button";
 import {
   Card,
@@ -60,7 +67,7 @@ function parseRange(value: string | null): AnalyticsRange {
 export function meta() {
   return [
     { title: "Analytics — Cadence" },
-    { name: "description", content: "See how much your courses have earned" },
+    { name: "description", content: "See how your courses are doing" },
   ];
 }
 
@@ -95,6 +102,11 @@ export async function loader({ request }: Route.LoaderArgs) {
     hasAnalytics: hasAnalytics(instructorId),
     summary: getRevenueSummary(instructorId, range),
     revenue: getRevenueOverTime(instructorId, range),
+    audience: getAudienceCounts(instructorId, range),
+    topBuyers: getTopBuyers(instructorId, range),
+    unansweredQuestions: getUnansweredQuestionCount(instructorId),
+    unredeemedSeats: getUnredeemedSeatCount(instructorId),
+    ratings: getCourseRatings(instructorId),
   };
 }
 
@@ -208,27 +220,38 @@ export default function InstructorAnalytics({
   );
 }
 
+type LoaderData = Route.ComponentProps["loaderData"];
+
 function Overview({
   range,
   summary,
   revenue,
-}: Pick<Route.ComponentProps["loaderData"], "range" | "summary" | "revenue">) {
+  audience,
+  topBuyers,
+  unansweredQuestions,
+  unredeemedSeats,
+  ratings,
+  isAdmin,
+  instructorId,
+}: LoaderData) {
+  const inRange = range === "all" ? "" : " in this time range";
+
   return (
     <div className="space-y-6">
       <div className="grid gap-6 sm:grid-cols-3">
         <Figure
           label="Gross revenue"
-          cents={summary.gross}
+          value={formatMoney(summary.gross)}
           description="Everything buyers paid"
         />
         <Figure
           label={`Platform fee (${PLATFORM_FEE_PERCENT}%)`}
-          cents={summary.fee}
+          value={formatMoney(summary.fee)}
           description="Cadence's share of gross revenue"
         />
         <Figure
           label="Net earnings"
-          cents={summary.net}
+          value={formatMoney(summary.net)}
           description="Gross minus the platform fee. Not a payout."
         />
       </div>
@@ -257,25 +280,191 @@ function Overview({
           )}
         </CardContent>
       </Card>
+
+      <div className="grid gap-6 sm:grid-cols-2">
+        <Figure
+          label="Buyers"
+          value={audience.buyers}
+          description={
+            audience.buyers === 0
+              ? `Nobody has bought a course${inRange}`
+              : `People who bought a course${inRange}. A team purchase is one buyer.`
+          }
+        />
+        <Figure
+          label="Students"
+          value={audience.students}
+          description={
+            audience.students === 0
+              ? `Nobody has enrolled${inRange}`
+              : `People who enrolled${inRange}, including through a team seat`
+          }
+        />
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Top buyers</CardTitle>
+          <CardDescription>
+            Up to 10 biggest buyers by total spend. Spend and team seats are
+            from purchases{range === "all" ? " of all time" : inRange}.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {topBuyers.length === 0 ? (
+            <EmptyPanel
+              title={`No buyers${range === "all" ? " yet" : inRange}`}
+              message={
+                range === "all"
+                  ? "Your biggest customers will be ranked here once a course sells."
+                  : "Try a longer range to see earlier buyers."
+              }
+            />
+          ) : (
+            <TopBuyers buyers={topBuyers} />
+          )}
+        </CardContent>
+      </Card>
+
+      <div className="grid gap-6 sm:grid-cols-2">
+        <Figure
+          label="Unanswered questions (all time)"
+          value={unansweredQuestions}
+          description={
+            unansweredQuestions === 0
+              ? "No student is waiting for an answer"
+              : "Student questions without a reply from the instructor or an admin"
+          }
+        >
+          <Link
+            to="/instructor/questions"
+            className="text-sm font-medium underline-offset-4 hover:underline"
+          >
+            {/* The queue has no instructor filter, so an admin sees them all. */}
+            {isAdmin && instructorId !== null
+              ? "Open the queue for all instructors"
+              : "Open the questions queue"}
+          </Link>
+        </Figure>
+        <Figure
+          label="Unredeemed team seats (all time)"
+          value={unredeemedSeats}
+          description={
+            unredeemedSeats === 0
+              ? "No team seats are waiting to be redeemed"
+              : "Seats that were paid for but nobody has signed up with"
+          }
+        />
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Course ratings (all time)</CardTitle>
+          <CardDescription>
+            Average stars and number of ratings for each rated course
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {ratings.length === 0 ? (
+            <EmptyPanel
+              title="No ratings yet"
+              message="Courses will be listed here once students rate them."
+            />
+          ) : (
+            <ul className="divide-y">
+              {ratings.map((course) => (
+                <li
+                  key={course.courseId}
+                  className="flex flex-wrap items-center justify-between gap-2 py-3 first:pt-0 last:pb-0"
+                >
+                  <span className="text-sm font-medium">{course.title}</span>
+                  <StarRating
+                    average={course.average}
+                    count={course.count}
+                    size="md"
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function TopBuyers({ buyers }: { buyers: LoaderData["topBuyers"] }) {
+  const heading =
+    "px-4 py-3 text-xs font-medium uppercase tracking-wider text-muted-foreground";
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full">
+        <thead>
+          <tr className="border-b border-border bg-muted/50">
+            <th className={cn(heading, "text-left")}>Rank</th>
+            <th className={cn(heading, "text-left")}>Buyer</th>
+            <th className={cn(heading, "text-left")}>Team seats</th>
+            <th className={cn(heading, "text-right")}>Total spend</th>
+          </tr>
+        </thead>
+        <tbody>
+          {buyers.map((buyer, index) => (
+            <tr
+              key={buyer.userId}
+              className="border-b border-border last:border-0"
+            >
+              <td className="px-4 py-3 text-sm text-muted-foreground">
+                {index + 1}
+              </td>
+              <td className="px-4 py-3">
+                <p className="text-sm font-medium">{buyer.name}</p>
+                <p className="text-xs text-muted-foreground">{buyer.email}</p>
+              </td>
+              <td className="px-4 py-3 text-sm">
+                {buyer.teamSeats > 0 ? (
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full bg-accent px-2.5 py-0.5 text-xs font-medium text-accent-foreground">
+                      Team · {buyer.teamSeats}{" "}
+                      {buyer.teamSeats === 1 ? "seat" : "seats"}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {buyer.unredeemedSeats} unredeemed
+                    </span>
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">—</span>
+                )}
+              </td>
+              <td className="px-4 py-3 text-right text-sm font-medium tabular-nums">
+                {formatMoney(buyer.spent)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
 
 function Figure({
   label,
-  cents,
+  value,
   description,
+  children,
 }: {
   label: string;
-  cents: number;
+  value: string | number;
   description: string;
+  children?: ReactNode;
 }) {
   return (
     <Card>
       <CardHeader>
         <CardDescription>{label}</CardDescription>
-        <CardTitle className="text-3xl">{formatMoney(cents)}</CardTitle>
+        <CardTitle className="text-3xl">{value}</CardTitle>
         <p className="text-xs text-muted-foreground">{description}</p>
+        {children}
       </CardHeader>
     </Card>
   );
@@ -317,26 +506,44 @@ function OverviewSkeleton() {
   return (
     <div className="space-y-6">
       <div className="grid gap-6 sm:grid-cols-3">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <Card key={i}>
-            <CardHeader>
-              <Skeleton className="h-5 w-28" />
-              <Skeleton className="h-8 w-36" />
-              <Skeleton className="h-4 w-44" />
-            </CardHeader>
-          </Card>
-        ))}
+        <FigureSkeletons count={3} />
       </div>
-      <Card>
-        <CardHeader>
-          <Skeleton className="h-4 w-36" />
-          <Skeleton className="h-5 w-48" />
-        </CardHeader>
-        <CardContent>
-          <Skeleton className="h-72 w-full" />
-        </CardContent>
-      </Card>
+      <PanelSkeleton className="h-72" />
+      <div className="grid gap-6 sm:grid-cols-2">
+        <FigureSkeletons count={2} />
+      </div>
+      <PanelSkeleton className="h-96" />
+      <div className="grid gap-6 sm:grid-cols-2">
+        <FigureSkeletons count={2} />
+      </div>
+      <PanelSkeleton className="h-32" />
     </div>
+  );
+}
+
+function FigureSkeletons({ count }: { count: number }) {
+  return Array.from({ length: count }).map((_, i) => (
+    <Card key={i}>
+      <CardHeader>
+        <Skeleton className="h-5 w-28" />
+        <Skeleton className="h-8 w-36" />
+        <Skeleton className="h-4 w-44" />
+      </CardHeader>
+    </Card>
+  ));
+}
+
+function PanelSkeleton({ className }: { className: string }) {
+  return (
+    <Card>
+      <CardHeader>
+        <Skeleton className="h-4 w-36" />
+        <Skeleton className="h-5 w-48" />
+      </CardHeader>
+      <CardContent>
+        <Skeleton className={cn("w-full", className)} />
+      </CardContent>
+    </Card>
   );
 }
 
